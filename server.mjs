@@ -7,7 +7,7 @@ import { createHash, createHmac, timingSafeEqual, randomBytes, scryptSync } from
 import { upsertLead, addEvent, scheduleAutomations, one, many, run, ready } from './lib/database.mjs';
 import { processDueMessages, sendPurchaseEmail } from './lib/automation.mjs';
 import { getProduct, products } from './lib/products.mjs';
-import { chargeOpaque, chargeProfile, createProfileFromTransaction, refundOrVoid, getTransactionDetails, getRecentRefundTransactions, getSettledTransactionDiagnostics } from './lib/authorize-net.mjs';
+import { chargeOpaque, chargeProfile, createProfileFromTransaction, validateCustomerPaymentProfile, refundOrVoid, getTransactionDetails, getRecentRefundTransactions, getSettledTransactionDiagnostics } from './lib/authorize-net.mjs';
 import { chargeToken, chargeVault, refundTransaction, getNmiReturnTransactions } from './lib/nmi.mjs';
 import { chargebackOccurredAt, getAllChargebacks } from './lib/zen-dashboard.mjs';
 
@@ -314,6 +314,14 @@ async function api(req,res,url){
       const lead=await one('SELECT * FROM leads WHERE id=$1',[order.lead_id]);
       const emailSent=await sendPurchaseEmail(lead,order.transaction_id);
       return json(res,200,{ok:true,repaired,emailSent,profileWarning});
+    }
+    if(req.method==='GET'&&url.pathname==='/api/admin/authorize-profile-diagnostics'){
+      const order=await one("SELECT id,lead_id FROM orders WHERE id=$1 AND status='paid' AND gateway='authorize_net'",[Number(url.searchParams.get('order_id'))]);
+      if(!order)return json(res,404,{error:'Approved Authorize.Net order not found'});
+      const profile=await one("SELECT customer_profile_id,payment_profile_id FROM gateway_profiles WHERE lead_id=$1 AND gateway='authorize_net'",[order.lead_id]);
+      if(!profile)return json(res,404,{error:'Authorize.Net payment profile not found'});
+      const result=await validateCustomerPaymentProfile(profile.customer_profile_id,profile.payment_profile_id);
+      return json(res,200,{ok:true,orderId:Number(order.id),profileValid:result.valid});
     }
     if(req.method==='POST'&&url.pathname==='/api/admin/member-admin'){const input=await body(req),email=String(input.email||'').trim().toLowerCase(),password=String(input.password||'');if(!email||password.length<8)return json(res,400,{error:'Email and password required'});const account=await one(`INSERT INTO getqlabs_member_accounts(email,password_hash,is_admin) VALUES($1,$2,TRUE) ON CONFLICT(email) DO UPDATE SET password_hash=excluded.password_hash,is_admin=TRUE,updated_at=NOW() RETURNING id,email,is_admin`,[email,hashPassword(password)]);return json(res,200,{account})}
     if(req.method==='GET'&&url.pathname==='/api/admin/authorize-diagnostics'){const first=await one(`SELECT MIN(created_at) first_at FROM orders`),start=first?.first_at||new Date(Date.now()-30*86400000),report=await getSettledTransactionDiagnostics(new Date(new Date(start).getTime()-86400000),new Date()),orders=await many(`(SELECT transaction_id FROM orders WHERE transaction_id IS NOT NULL ORDER BY updated_at DESC LIMIT 20) UNION ALL (SELECT transaction_id FROM orders WHERE transaction_id IS NOT NULL ORDER BY updated_at ASC LIMIT 20)`),details=[];for(const order of orders){try{details.push(await getTransactionDetails(order.transaction_id))}catch(error){details.push({transactionId:order.transaction_id,error:error.message})}}const gatewayDates=details.map(item=>item.submittedAt).filter(Boolean).sort();return json(res,200,{...report,gatewayDateRange:{first:gatewayDates[0]||null,last:gatewayDates.at(-1)||null},orderStatusCounts:details.reduce((out,item)=>{const key=item.error?`error: ${item.error}`:`${item.transactionType||'unknown'} / ${item.status||'unknown'} / batch:${item.batchId||'none'}`;out[key]=(out[key]||0)+1;return out},{})})}
