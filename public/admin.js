@@ -875,6 +875,9 @@ setInterval(
 const hash = location.hash.slice(1);
 if (hash && $(`[data-tab="${hash}"]`)) $(`[data-tab="${hash}"]`).click();
 loadAll();
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) loadAll();
+});
 setInterval(() => {
   if (!document.hidden) loadAll();
 }, 60000);
