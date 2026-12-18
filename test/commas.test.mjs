@@ -19,7 +19,7 @@ test('Commas sandbox one-click charge uses the saved payment method and an idemp
       product:{id:'oto1',name:'MoneyLabs Done-For-You',amount:1},
       fetchImpl:async(url,options)=>{request={url,options};return{ok:true,json:async()=>({data:{status:'succeeded',charge_id:'sandbox-charge'}})}}
     });
-    assert.equal(request.url,'https://qa.dev-fan-basis.com/public-api/customers/sandbox-customer/charge');
+    assert.equal(request.url,'https://api-sandbox.commas.net/public-api/customers/sandbox-customer/charge');
     assert.equal(request.options.headers['x-api-key'],'sandbox-server-key');
     assert.equal(request.options.headers['idempotency-key'],'qlabs-42-oto1');
     assert.deepEqual(JSON.parse(request.options.body),{payment_method_id:'sandbox-payment',amount_cents:100,description:'MoneyLabs Done-For-You',metadata:{offer:'getqlabs',order_id:'42',product_id:'oto1'}});
