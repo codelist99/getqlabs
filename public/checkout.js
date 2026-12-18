@@ -10,9 +10,9 @@ function acceptMessages(response){return (response?.messages?.message||[]).map(i
 async function completeCommas(transactionId){
   if(!transactionId)throw Error('Payment was approved, but the confirmation number was missing. Please contact support.');
   localStorage.setItem('qlabs_pending_commas_transaction',String(transactionId));
-  for(let attempt=0;attempt<12;attempt++){
-    try{const response=await fetch('/api/checkout/commas-complete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({transactionId,...customer()})}),data=await response.json();if(response.ok){localStorage.removeItem('qlabs_pending_commas_transaction');location.href=query.toString()?`${data.next}?${query}`:data.next;return}if(response.status<500&&![404,409,429].includes(response.status))throw Error(data.error||'Payment confirmation failed');if(attempt===11)throw Error(data.error||'Your payment was approved, but the next page could not load. Refresh this page to continue without another charge.')}catch(error){if(attempt===11)throw error}await wait(Math.min(1000+attempt*500,5000));
-  }
+  const response=await fetch('/api/checkout/commas-complete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({transactionId,...customer()})}),data=await response.json();
+  if(!response.ok)throw Error(data.error||'Your payment was approved, but the next page could not load. Refresh this page to continue without another charge.');
+  localStorage.removeItem('qlabs_pending_commas_transaction');location.href=query.toString()?`${data.next}?${query}`:data.next;
 }
 async function mountCommas(){
   if(!window.PaymentCheckout)throw Error('Secure payment fields could not load. Refresh and try again.');
