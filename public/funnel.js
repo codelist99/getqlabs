@@ -4,14 +4,12 @@
   const isDirectPurchase = value => /\/buy\//i.test(value || '');
   const isDiscount = value => /coupon=|_downsell/i.test(value || '');
   const purchase = async id => {
-    const confirmed = confirm(`Add this ${id.includes('downsell') ? 'discounted ' : ''}upgrade to your order?`);
-    if (!confirmed) return;
     try {
       const response = await fetch('/api/purchase', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ product: id }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'The upgrade could not be completed.');
       location.href = data.next;
-    } catch (error) { alert(error.message); }
+    } catch (error) { console.error('Upgrade could not be completed', error); }
   };
   const handleDestination = href => {
     if (!isDirectPurchase(href)) return false;
