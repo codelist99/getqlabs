@@ -10,9 +10,11 @@ import { getProduct, products } from './lib/products.mjs';
 import { chargeOpaque, chargeProfile, createProfileFromTransaction, validateCustomerPaymentProfile, refundOrVoid, getTransactionDetails, getRecentRefundTransactions, getSettledTransactionDiagnostics } from './lib/authorize-net.mjs';
 import { chargeToken, chargeVault, refundTransaction, getNmiReturnTransactions } from './lib/nmi.mjs';
 import { chargebackOccurredAt, getAllChargebacks } from './lib/zen-dashboard.mjs';
+import { commasRequest, commasProfile, commasCharge, commasRefund } from './lib/commas.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url)),port=Number(process.env.PORT||4173),now=()=>new Date().toISOString();
 const salesPaused=()=>String(process.env.SALES_PAUSED||'').toLowerCase()==='true';
+const paymentGateway=()=>String(process.env.PAYMENT_GATEWAY||'authorize_net').toLowerCase(),commasCreator=process.env.COMMAS_CREATOR_ID||'kairos-technology-labs',commasFrontProduct=String(process.env.COMMAS_FRONT_PRODUCT_ID||'3000070');
 let refundSyncAt=0,refundSyncPromise,refundSyncStatus={ok:null,message:'Not checked'};
 let nmiRefundSyncAt=0,nmiRefundSyncPromise,nmiRefundSyncStatus={ok:null,message:'Not checked'};
 let chargebackSyncAt=0,chargebackSyncPromise,chargebackSyncStatus={ok:null,message:'Not checked'};
@@ -222,9 +224,28 @@ async function api(req,res,url){
   if(req.method==='POST'&&url.pathname==='/api/member/logout'){await endMemberActivity(readMemberSession(req));res.setHeader('set-cookie','ql_member=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');return json(res,200,{ok:true})}
   if(req.method==='POST'&&url.pathname==='/api/member/activity'){const session=readMemberSession(req);if(!session)return json(res,401,{error:'Sign in required'});await touchMemberActivity(session);return json(res,200,{ok:true})}
   if(url.pathname.startsWith('/api/member/')){const account=await memberAccount(req);if(!account)return json(res,401,{error:'Sign in required'});const access=await entitlements(account);if(req.method==='GET'&&url.pathname==='/api/member/me')return json(res,200,{email:account.email,isAdmin:account.is_admin,entitlements:access});if(req.method==='GET'&&url.pathname==='/api/member/links')return json(res,200,{items:await many('SELECT id,name,url,created_at FROM getqlabs_member_links WHERE account_id=$1 ORDER BY id DESC',[account.id])});if(req.method==='POST'&&url.pathname==='/api/member/links'){const input=await body(req),name=String(input.name||'').trim().slice(0,100),link=String(input.url||'').trim().slice(0,1000);if(!name||!/^https?:\/\//i.test(link))return json(res,400,{error:'Enter a name and valid link'});const item=await one('INSERT INTO getqlabs_member_links(account_id,name,url) VALUES($1,$2,$3) RETURNING id,name,url,created_at',[account.id,name,link]);return json(res,201,{item})}if(req.method==='GET'&&url.pathname==='/api/member/content')return json(res,200,{items:await many('SELECT id,kind,title,body,created_at FROM getqlabs_member_content WHERE account_id=$1 ORDER BY id DESC',[account.id])});if(req.method==='POST'&&url.pathname==='/api/member/content'){const input=await body(req),item=await one('INSERT INTO getqlabs_member_content(account_id,kind,title,body) VALUES($1,$2,$3,$4) RETURNING id,kind,title,body,created_at',[account.id,String(input.kind||'generated').slice(0,40),String(input.title||'Untitled').slice(0,120),String(input.body||'').slice(0,10000)]);return json(res,201,{item})}if(req.method==='POST'&&url.pathname==='/api/member/request'){const input=await body(req),message=String(input.message||'').trim();if(!message)return json(res,400,{error:'Enter a message'});const item=await one('INSERT INTO getqlabs_member_requests(account_id,kind,message) VALUES($1,$2,$3) RETURNING id,status',[account.id,String(input.kind||'support').slice(0,40),message.slice(0,5000)]);return json(res,201,{item})}}
-  if(req.method==='GET'&&url.pathname==='/api/checkout/config'){if(salesPaused())return json(res,503,{error:'Sales are temporarily paused. No payment has been processed.'});try{const product=getProduct(url.searchParams.get('product')||'front');if(!process.env.AUTHORIZE_NET_API_LOGIN_ID||!process.env.AUTHORIZE_NET_TRANSACTION_KEY||!process.env.AUTHORIZE_NET_PUBLIC_CLIENT_KEY)throw Error('Checkout is not configured');return json(res,200,{gateway:'authorize_net',apiLoginId:process.env.AUTHORIZE_NET_API_LOGIN_ID,publicClientKey:process.env.AUTHORIZE_NET_PUBLIC_CLIENT_KEY,environment:process.env.AUTHORIZE_NET_ENV||'production',product:{id:product.id,name:product.name,formatted:`$${product.amount.toFixed(2)}`}})}catch(error){return json(res,400,{error:error.message})}}
+  if(req.method==='GET'&&url.pathname==='/api/checkout/config'){if(salesPaused())return json(res,503,{error:'Sales are temporarily paused. No payment has been processed.'});try{const product=getProduct(url.searchParams.get('product')||'front');if(paymentGateway()==='commas'){if(!process.env.COMMAS_API_KEY||!process.env.COMMAS_EMBED_SECRET)throw Error('Checkout is not configured');return json(res,200,{gateway:'commas',creatorId:commasCreator,productId:commasFrontProduct,checkoutSessionSecret:process.env.COMMAS_EMBED_SECRET,environment:'production',product:{id:product.id,name:product.name,formatted:`$${product.amount.toFixed(2)}`}})}if(!process.env.AUTHORIZE_NET_API_LOGIN_ID||!process.env.AUTHORIZE_NET_TRANSACTION_KEY||!process.env.AUTHORIZE_NET_PUBLIC_CLIENT_KEY)throw Error('Checkout is not configured');return json(res,200,{gateway:'authorize_net',apiLoginId:process.env.AUTHORIZE_NET_API_LOGIN_ID,publicClientKey:process.env.AUTHORIZE_NET_PUBLIC_CLIENT_KEY,environment:process.env.AUTHORIZE_NET_ENV||'production',product:{id:product.id,name:product.name,formatted:`$${product.amount.toFixed(2)}`}})}catch(error){return json(res,400,{error:error.message})}}
+  if(req.method==='POST'&&url.pathname==='/api/checkout/commas-complete'){
+    if(salesPaused())return json(res,503,{error:'Sales are temporarily paused. No payment has been processed.'});
+    if(paymentGateway()!=='commas')return json(res,409,{error:'This checkout method is not active'});
+    try{
+      const input=await body(req),validationError=checkoutValidationError(input),transactionId=String(input.transactionId||'').trim();
+      if(validationError)return json(res,400,{error:validationError});if(!input.consent)return json(res,400,{error:'Payment authorization is required'});if(!transactionId)return json(res,400,{error:'Missing payment confirmation'});
+      const product=getProduct(input.product||'front');if(product.id!=='front')return json(res,400,{error:'Initial checkout product is invalid'});
+      const transaction=await commasRequest(`/transactions/${encodeURIComponent(transactionId)}`),transactionProduct=String(transaction.product?.id||transaction.service?.id||''),amount=Number(transaction.amount),status=String(transaction.status||'succeeded').toLowerCase();
+      if(transactionProduct!==commasFrontProduct||Math.abs(amount-product.amount)>.001)throw Error('Payment confirmation did not match this offer');if(['failed','declined','pending','processing','canceled','cancelled'].includes(status))throw Error('Payment was not approved.');
+      const buyer=transaction.fan||transaction.customer||{},fullName=String(buyer.name||'').trim(),parts=fullName.split(/\s+/),customer={...input,first_name:String(input.first_name||parts.shift()||'').trim(),last_name:String(input.last_name||parts.join(' ')).trim(),email:String(buyer.email||input.email||'').trim(),phone:String(buyer.phone||input.phone||'').trim()};
+      const ip=clientIp(req),{lead}=await upsertLead({...customer,ip,source:'checkout',email_consent:false,sms_consent:false}),profile=await commasProfile(customer.email),stamp=transaction.transaction_date||now();
+      let order=await one('SELECT * FROM orders WHERE transaction_id=$1',[transactionId]);if(!order)order=await one('SELECT * FROM orders WHERE lead_id=$1 AND product_id=$2',[lead.id,product.id]);const alreadyRecorded=order?.status==='paid'&&String(order.transaction_id)===transactionId;
+      if(order)await run("UPDATE orders SET status='paid',gateway='commas',transaction_id=$1,response_code='succeeded',response_message='Approved',updated_at=$2 WHERE id=$3",[transactionId,stamp,order.id]);else order=(await run("INSERT INTO orders(lead_id,product_id,product_name,amount,status,gateway,transaction_id,response_code,response_message,created_at,updated_at) VALUES($1,$2,$3,$4,'paid','commas',$5,'succeeded','Approved',$6,$6) RETURNING *",[lead.id,product.id,product.name,product.amount,transactionId,stamp]))[0];
+      await run(`INSERT INTO gateway_profiles(lead_id,gateway,customer_profile_id,payment_profile_id,created_at,updated_at) VALUES($1,'commas',$2,$3,NOW(),NOW()) ON CONFLICT(lead_id) DO UPDATE SET gateway='commas',customer_profile_id=excluded.customer_profile_id,payment_profile_id=excluded.payment_profile_id,updated_at=NOW()`,[lead.id,profile.customerId,profile.paymentMethodId]);
+      if(!alreadyRecorded){await addEvent(lead.id,'sale',{value:product.amount,currency:'USD',product_id:product.id,transaction_id:transactionId,metadata:{gateway:'commas'}});await scheduleAutomations(lead,'conversion');await sendPurchaseEmail(lead,transactionId)}
+      setSession(req,res,lead.id);return json(res,200,{ok:true,next:product.next,orderId:Number(order.id)});
+    }catch(error){return json(res,[404,409,429].includes(error.status)?error.status:409,{error:error.message})}
+  }
   if(req.method==='POST'&&url.pathname==='/api/checkout'){
     if(salesPaused())return json(res,503,{error:'Sales are temporarily paused. No payment has been processed.'});
+    if(paymentGateway()==='commas')return json(res,409,{error:'Use the active secure checkout'});
     const input=await body(req),validationError=checkoutValidationError(input);
     if(validationError)return json(res,400,{error:validationError});
     if(!input.consent)return json(res,400,{error:'Payment authorization is required'});
@@ -270,7 +291,7 @@ async function api(req,res,url){
     const input=await body(req);let product;try{product=getProduct(input.product)}catch(error){return json(res,400,{error:error.message})}
     if(product.id==='front')return json(res,400,{error:'Invalid upgrade'});
     const lead=await one('SELECT * FROM leads WHERE id=$1',[session.leadId]),profile=await one('SELECT * FROM gateway_profiles WHERE lead_id=$1',[session.leadId]);
-    if(!lead||!profile||!['nmi','authorize_net'].includes(profile.gateway))return json(res,409,{error:'Saved payment profile is unavailable. Please contact support.'});
+    if(!lead||!profile||!['nmi','authorize_net','commas'].includes(profile.gateway))return json(res,409,{error:'Saved payment profile is unavailable. Please contact support.'});
     let order=await one('SELECT * FROM orders WHERE lead_id=$1 AND product_id=$2',[lead.id,product.id]);
     if(order?.status==='paid')return json(res,200,{ok:true,next:product.next,orderId:Number(order.id)});
     const ipHash=paymentIpHash(req);
@@ -281,9 +302,9 @@ async function api(req,res,url){
     const stamp=now();
     if(order)await run("UPDATE orders SET status='pending',gateway=$1,response_message='',updated_at=$2 WHERE id=$3",[profile.gateway,stamp,order.id]);
     else order=(await run('INSERT INTO orders(lead_id,product_id,product_name,amount,status,gateway,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$7) RETURNING id',[lead.id,product.id,product.name,product.amount,'pending',profile.gateway,stamp]))[0];
-    const attempt=profile.gateway==='nmi'?await startPaymentAttempt({leadId:lead.id,orderId:order.id,product,ipHash}):null;
+    const attempt=['nmi','commas'].includes(profile.gateway)?await startPaymentAttempt({leadId:lead.id,orderId:order.id,product,ipHash,gateway:profile.gateway}):null;
     try{
-      const payment=profile.gateway==='nmi'?await chargeVault({product,customerVaultId:profile.customer_profile_id,initialTransactionId:profile.payment_profile_id,invoice:`QL-${order.id}`}):await chargeProfile({product,customerProfileId:profile.customer_profile_id,paymentProfileId:profile.payment_profile_id,invoice:`QL-${order.id}`});
+      const payment=profile.gateway==='commas'?await commasCharge({product,customerId:profile.customer_profile_id,paymentMethodId:profile.payment_profile_id,orderId:order.id}):profile.gateway==='nmi'?await chargeVault({product,customerVaultId:profile.customer_profile_id,initialTransactionId:profile.payment_profile_id,invoice:`QL-${order.id}`}):await chargeProfile({product,customerProfileId:profile.customer_profile_id,paymentProfileId:profile.payment_profile_id,invoice:`QL-${order.id}`});
       if(attempt)await finishPaymentAttempt(attempt.id,'approved',payment.responseCode,payment.responseText||'Approved');
       await run("UPDATE orders SET status='paid',gateway=$1,transaction_id=$2,response_code=$3,response_message=$4,updated_at=$5 WHERE id=$6",[profile.gateway,payment.transactionId,payment.responseCode,payment.responseText||'Approved',now(),order.id]);
       await addEvent(lead.id,'sale',{value:product.amount,currency:'USD',product_id:product.id,transaction_id:payment.transactionId,metadata:{gateway:profile.gateway,one_click:true}});
@@ -291,7 +312,7 @@ async function api(req,res,url){
     }catch(error){
       if(attempt)await finishPaymentAttempt(attempt.id,'declined',error.code,error.message);
       await run("UPDATE orders SET status='declined',response_code=$1,response_message=$2,updated_at=$3 WHERE id=$4",[error.code||'',String(error.message).slice(0,500),now(),order.id]);
-      return json(res,402,{error:profile.gateway==='nmi'?publicDeclineMessage(error.code,error.message):error.message});
+      return json(res,402,{error:['nmi','commas'].includes(profile.gateway)?publicDeclineMessage(error.code,error.message):error.message});
     }
   }
   if(req.method==='POST'&&url.pathname==='/api/leads'){const input=await body(req);input.ip=req.headers['x-forwarded-for']?.split(',')[0]||req.socket.remoteAddress||'';const result=await upsertLead(input);await addEvent(result.lead.id,'opt_in',{page:input.landing_page,metadata:{source:input.source||'website'}});if(result.created)await scheduleAutomations(result.lead);return json(res,201,{ok:true,id:Number(result.lead.id)})}
@@ -307,7 +328,7 @@ async function api(req,res,url){
     if(req.method==='GET'&&url.pathname==='/api/admin/report'){void Promise.all([syncAuthorizeRefunds(),syncNmiRefunds(),syncZenChargebacks()]);return json(res,200,await campaignReport(url))}
     if(req.method==='GET'&&url.pathname==='/api/admin/system-audit'){
       const identity=await one(`SELECT current_database() database,current_user db_user`),orderProducts=await many(`SELECT product_id,product_name,MIN(amount) min_amount,MAX(amount) max_amount,COUNT(*)::int records FROM orders GROUP BY 1,2 ORDER BY 1,2`),databaseFingerprint=createHash('sha256').update(process.env.DATABASE_URL||'missing').digest('hex').slice(0,16);
-      return json(res,200,{offer:'getqlabs',gateway:'authorize_net',legacyGateway:'nmi',database:{...identity,fingerprint:databaseFingerprint},catalog:products,orderProducts});
+      return json(res,200,{offer:'getqlabs',gateway:paymentGateway(),legacyGateways:['authorize_net','nmi'],database:{...identity,fingerprint:databaseFingerprint},catalog:products,orderProducts});
     }
     if(req.method==='POST'&&url.pathname==='/api/admin/repair-authorize-profile'){
       const input=await body(req),order=await one("SELECT id,lead_id,transaction_id FROM orders WHERE id=$1 AND status='paid' AND gateway='authorize_net'",[Number(input.order_id)]);
@@ -398,7 +419,7 @@ async function api(req,res,url){
       }
       let gateway;
       try{
-        gateway=reserved.gateway==='nmi'?{...(await refundTransaction({transactionId:reserved.transaction_id,amount})),action:'refund'}:await refundOrVoid({transactionId:reserved.transaction_id,amount,invoice:`QL-R-${audit.id}`});
+        gateway=reserved.gateway==='commas'?await commasRefund({transactionId:reserved.transaction_id,amount,idempotencyKey:`QL-R-${audit.id}`}):reserved.gateway==='nmi'?{...(await refundTransaction({transactionId:reserved.transaction_id,amount})),action:'refund'}:await refundOrVoid({transactionId:reserved.transaction_id,amount,invoice:`QL-R-${audit.id}`});
       }catch(error){
         await run(`UPDATE refunds SET status='failed',response_message=$1,updated_at=$2 WHERE id=$3`,[String(error.message).slice(0,500),now(),audit.id]);
         await run(`UPDATE orders SET refunded_amount=GREATEST(0,refunded_amount-$1),refund_status=CASE WHEN refunded_amount-$1<=0 THEN '' WHEN refunded_amount-$1<amount THEN 'partially_refunded' ELSE 'refunded' END,refund_updated_at=$2 WHERE id=$3`,[amount,now(),orderId]);

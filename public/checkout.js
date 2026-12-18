@@ -1,41 +1,37 @@
 const query=new URLSearchParams(location.search),productId=query.get('product')||'front';
-let config,processing=false;
-const $=id=>document.getElementById(id);
+let config,processing=false,commasCheckout,commasReady=false;
+const $=id=>document.getElementById(id),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const buttonText=()=>`Complete Secure Order — ${config?.product?.formatted||''}`;
 const showError=message=>{processing=false;$('error').textContent=message;$('submit').disabled=false;$('submit').textContent=buttonText()};
+const customer=()=>({product:productId,website:$('website').value,first_name:$('firstName').value.trim(),last_name:$('lastName').value.trim(),email:$('email').value.trim(),phone:$('phone').value.trim(),address:$('address').value.trim(),city:$('city').value.trim(),state:$('state').value.trim(),zip:$('zip').value.trim(),country:'US',consent:$('consent').checked});
+const normalizePhone=value=>{const digits=String(value||'').replace(/\D/g,'');return digits.length===10?`+1${digits}`:digits.startsWith('1')&&digits.length===11?`+${digits}`:String(value||'').trim()};
 function acceptMessages(response){return (response?.messages?.message||[]).map(item=>item.text).filter(Boolean).join(' ')||'Card details could not be verified'}
 
-async function finishPayment(opaqueData){
-  try{
-    const payload={product:productId,opaqueData,website:$('website').value,first_name:$('firstName').value,last_name:$('lastName').value,email:$('email').value,phone:$('phone').value,address:$('address').value,city:$('city').value,state:$('state').value,zip:$('zip').value,country:'US',consent:$('consent').checked};
-    const result=await fetch('/api/checkout',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)}),data=await result.json();
-    if(!result.ok)throw Error(data.error||'Payment could not be completed');
-    location.href=query.toString()?`${data.next}?${query}`:data.next;
-  }catch(cause){showError(cause.message)}
+async function ensureField(setter,getter,value,label){
+  for(let attempt=0;attempt<4;attempt++){await setter.call(commasCheckout,value);await wait(150);const stored=await getter.call(commasCheckout).catch(()=>null);if(String(stored||'').trim().toLowerCase()===String(value).trim().toLowerCase())return}
+  throw Error(`Your ${label} did not reach the secure payment form. Please try again.`);
 }
-
-function submitPayment(event){
-  event.preventDefault();
-  if(processing)return;
-  if(!config)return showError('Secure checkout is still loading. Please try again.');
-  if(!$('paymentForm').reportValidity())return;
-  if(!window.Accept)return showError('Secure payment service could not load. Refresh and try again.');
-  processing=true;$('error').textContent='';$('submit').disabled=true;$('submit').textContent='Securely processing…';
-  const cardNumber=$('cardNumber').value.replace(/\D/g,''),month=$('expMonth').value.padStart(2,'0'),year=$('expYear').value;
-  Accept.dispatchData({authData:{apiLoginID:config.apiLoginId,clientKey:config.publicClientKey},cardData:{cardNumber,month,year,cardCode:$('cardCode').value,zip:$('zip').value,fullName:$('cardName').value}},response=>{
-    if(response.messages.resultCode!=='Ok')return showError(acceptMessages(response));
-    finishPayment(response.opaqueData);
-  });
+async function completeCommas(transactionId){
+  if(!transactionId)throw Error('Payment was approved, but the confirmation number was missing. Please contact support.');
+  localStorage.setItem('qlabs_pending_commas_transaction',String(transactionId));
+  for(let attempt=0;attempt<12;attempt++){
+    try{const response=await fetch('/api/checkout/commas-complete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({transactionId,...customer()})}),data=await response.json();if(response.ok){localStorage.removeItem('qlabs_pending_commas_transaction');location.href=query.toString()?`${data.next}?${query}`:data.next;return}if(response.status<500&&![404,409,429].includes(response.status))throw Error(data.error||'Payment confirmation failed');if(attempt===11)throw Error(data.error||'Your payment was approved, but the next page could not load. Refresh this page to continue without another charge.')}catch(error){if(attempt===11)throw error}await wait(Math.min(1000+attempt*500,5000));
+  }
 }
-
-$('cardNumber').addEventListener('input',event=>{event.target.value=event.target.value.replace(/\D/g,'').slice(0,16).replace(/(.{4})/g,'$1 ').trim()});
-$('expMonth').addEventListener('input',event=>{event.target.value=event.target.value.replace(/\D/g,'').slice(0,2)});
-$('expYear').addEventListener('input',event=>{event.target.value=event.target.value.replace(/\D/g,'').slice(0,2)});
-$('cardCode').addEventListener('input',event=>{event.target.value=event.target.value.replace(/\D/g,'').slice(0,4)});
-$('paymentForm').addEventListener('submit',submitPayment);
-fetch(`/api/checkout/config?product=${encodeURIComponent(productId)}`).then(async response=>{const data=await response.json();if(!response.ok)throw Error(data.error);return data}).then(data=>{
-  config=data;$('productName').textContent=data.product.name;$('productPrice').textContent=data.product.formatted;
-  if(!data.apiLoginId||!data.publicClientKey)throw Error('Secure checkout is not configured');
-  if(!window.Accept)throw Error('Secure payment service could not load. Refresh and try again.');
-  $('submit').disabled=false;$('submit').textContent=buttonText();
-}).catch(cause=>showError(cause.message));
+async function mountCommas(){
+  if(!window.PaymentCheckout)throw Error('Secure payment fields could not load. Refresh and try again.');
+  const cardName=$('cardName'),legacyLabels=[cardName.closest('label'),$('cardNumber').closest('label'),$('expMonth').closest('.three')];legacyLabels.forEach(element=>{element.hidden=true;element.style.display='none';element.querySelectorAll('input').forEach(input=>input.disabled=true)});
+  const container=document.createElement('div');container.id='commasCheckout';container.style.cssText='width:100%;min-height:300px;margin:0 0 8px';cardName.closest('label').before(container);
+  $('consent').nextElementSibling.textContent=`I authorize this ${config.product.formatted} one-time charge and securely storing my payment method with Commas for optional one-click upgrades I choose on subsequent pages.`;document.querySelector('.fine').textContent='Your card details are tokenized directly by Commas and are never stored on this site.';
+  commasCheckout=PaymentCheckout.create({creatorId:config.creatorId,productId:config.productId,checkoutSessionSecret:config.checkoutSessionSecret,environment:'production',showSubmitButton:false,collectPhone:false,containerOptions:{width:'100%',height:'300px'},theme:{theme:'light',accent_color:'#16a34a',show_product_info:false,show_coupon_row:false,product_layout:'right',fields:{email:{hide:true},first_name:{hide:true},last_name:{hide:true},phone:{hide:true},address:{hide:true}}}});commasCheckout.attachToElement(container);
+  commasCheckout.on('checkout:success',async data=>{try{await completeCommas(data?.transactionId||data?.transaction_id)}catch(error){showError(error.message)}});commasCheckout.on('checkout:error',event=>showError(event?.message||event?.data?.errorMessage||'Checkout could not load.'));commasCheckout.on('form:submission_error',event=>showError(event?.data?.errorMessage||event?.errorMessage||event?.message||'Payment could not be completed.'));commasCheckout.on('form:validation',event=>{const errors=event?.errors||event?.data?.errors;if(event?.valid===false||event?.isValid===false||errors?.length)showError(errors?.[0]?.message||'Complete your card information and try again.')});
+  await commasCheckout.init();commasReady=true;
+}
+async function finishAuthorize(opaqueData){try{const result=await fetch('/api/checkout',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...customer(),opaqueData})}),data=await result.json();if(!result.ok)throw Error(data.error||'Payment could not be completed');location.href=query.toString()?`${data.next}?${query}`:data.next}catch(cause){showError(cause.message)}}
+async function submitPayment(event){
+  event.preventDefault();if(processing)return;if(!config)return showError('Secure checkout is still loading. Please try again.');if(!$('paymentForm').reportValidity())return;processing=true;$('error').textContent='';$('submit').disabled=true;$('submit').textContent='Securely processing…';
+  if(config.gateway==='commas'){if(!commasReady||!commasCheckout?.isFormReady())return showError('The secure payment form is still loading. Please wait a moment.');const details=customer();try{await ensureField(commasCheckout.setFirstName,commasCheckout.getFirstName,details.first_name,'first name');await ensureField(commasCheckout.setLastName,commasCheckout.getLastName,details.last_name,'last name');await ensureField(commasCheckout.setEmail,commasCheckout.getEmail,details.email,'email');await ensureField(commasCheckout.setPhone,commasCheckout.getPhone,normalizePhone(details.phone),'phone number');await commasCheckout.setAddress({country:'US',line1:details.address,city:details.city,state:details.state,postal_code:details.zip});await wait(250);commasCheckout.submitForm({paymentMethod:'card',forceValidation:true})}catch(error){showError(error.message||'Payment could not be completed.')}return}
+  if(!window.Accept)return showError('Secure payment service could not load. Refresh and try again.');const cardNumber=$('cardNumber').value.replace(/\D/g,''),month=$('expMonth').value.padStart(2,'0'),year=$('expYear').value;Accept.dispatchData({authData:{apiLoginID:config.apiLoginId,clientKey:config.publicClientKey},cardData:{cardNumber,month,year,cardCode:$('cardCode').value,zip:$('zip').value,fullName:$('cardName').value}},response=>{if(response.messages.resultCode!=='Ok')return showError(acceptMessages(response));finishAuthorize(response.opaqueData)});
+}
+$('cardNumber').addEventListener('input',event=>{event.target.value=event.target.value.replace(/\D/g,'').slice(0,16).replace(/(.{4})/g,'$1 ').trim()});$('expMonth').addEventListener('input',event=>{event.target.value=event.target.value.replace(/\D/g,'').slice(0,2)});$('expYear').addEventListener('input',event=>{event.target.value=event.target.value.replace(/\D/g,'').slice(0,2)});$('cardCode').addEventListener('input',event=>{event.target.value=event.target.value.replace(/\D/g,'').slice(0,4)});$('paymentForm').addEventListener('submit',submitPayment);
+fetch(`/api/checkout/config?product=${encodeURIComponent(productId)}`).then(async response=>{const data=await response.json();if(!response.ok)throw Error(data.error);return data}).then(async data=>{config=data;$('productName').textContent=data.product.name;$('productPrice').textContent=data.product.formatted;if(data.gateway==='commas')await mountCommas();else if(!data.apiLoginId||!data.publicClientKey||!window.Accept)throw Error('Secure payment service could not load. Refresh and try again.');$('submit').disabled=false;$('submit').textContent=buttonText();const pending=localStorage.getItem('qlabs_pending_commas_transaction');if(data.gateway==='commas'&&pending){processing=true;$('submit').disabled=true;$('submit').textContent='Restoring your approved order…';await completeCommas(pending)}}).catch(cause=>showError(cause.message));
