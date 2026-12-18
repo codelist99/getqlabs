@@ -63,7 +63,7 @@
     cardName.closest('label').before(container);
     byId('consent').nextElementSibling.textContent=`I authorize this ${config.product.formatted} one-time charge and securely storing my payment method with Commas for optional one-click upgrades I choose on subsequent pages.`;
     document.querySelector('.fine').textContent='Your card details are tokenized directly by Commas and are never stored on this site.';
-    checkout=PaymentCheckout.create({creatorId:config.creatorId,productId:config.productId,checkoutSessionSecret:config.checkoutSessionSecret,environment:'production',showSubmitButton:false,collectPhone:false,containerOptions:{width:'100%',height:'300px'},theme:{theme:'light',accent_color:'#16a34a',show_product_info:false,show_coupon_row:false,product_layout:'right',fields:{email:{hide:true},first_name:{hide:true},last_name:{hide:true},phone:{hide:true},address:{hide:true}}}});
+    checkout=PaymentCheckout.create({creatorId:config.creatorId,productId:config.productId,checkoutSessionSecret:config.checkoutSessionSecret,environment:config.environment,showSubmitButton:false,collectPhone:false,containerOptions:{width:'100%',height:'300px'},theme:{theme:'light',accent_color:'#16a34a',show_product_info:false,show_coupon_row:false,product_layout:'right',fields:{email:{hide:true},first_name:{hide:true},last_name:{hide:true},phone:{hide:true},address:{hide:true}}}});
     checkout.attachToElement(container);
     checkout.on('checkout:success',async data=>{try{await complete(data?.transactionId||data?.transaction_id)}catch(error){fail(error.message)}});
     checkout.on('checkout:error',event=>fail(eventError(event)));
