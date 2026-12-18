@@ -14,7 +14,7 @@ import { commasRequest, commasProfile, commasCharge, commasRefund } from './lib/
 
 const root=dirname(fileURLToPath(import.meta.url)),port=Number(process.env.PORT||4173),now=()=>new Date().toISOString();
 const salesPaused=()=>String(process.env.SALES_PAUSED||'').toLowerCase()==='true';
-const paymentGateway=()=>String(process.env.PAYMENT_GATEWAY||'authorize_net').toLowerCase(),commasCreator=process.env.COMMAS_CREATOR_ID||'kairos-technology-labs',commasFrontProduct=String(process.env.COMMAS_FRONT_PRODUCT_ID||'3000070');
+const paymentGateway=()=>String(process.env.PAYMENT_GATEWAY||'authorize_net').toLowerCase(),commasCreator=process.env.COMMAS_CREATOR_ID||'kairos-technology-labs',commasFrontProduct=String(process.env.COMMAS_FRONT_PRODUCT_ID||'P3Mkl'),commasFrontTransactionProduct=String(process.env.COMMAS_FRONT_TRANSACTION_PRODUCT_ID||'3000070');
 let refundSyncAt=0,refundSyncPromise,refundSyncStatus={ok:null,message:'Not checked'};
 let nmiRefundSyncAt=0,nmiRefundSyncPromise,nmiRefundSyncStatus={ok:null,message:'Not checked'};
 let chargebackSyncAt=0,chargebackSyncPromise,chargebackSyncStatus={ok:null,message:'Not checked'};
@@ -233,7 +233,7 @@ async function api(req,res,url){
       if(validationError)return json(res,400,{error:validationError});if(!input.consent)return json(res,400,{error:'Payment authorization is required'});if(!transactionId)return json(res,400,{error:'Missing payment confirmation'});
       const product=getProduct(input.product||'front');if(product.id!=='front')return json(res,400,{error:'Initial checkout product is invalid'});
       const transaction=await commasRequest(`/transactions/${encodeURIComponent(transactionId)}`),transactionProduct=String(transaction.product?.id||transaction.service?.id||''),amount=Number(transaction.amount),status=String(transaction.status||'succeeded').toLowerCase();
-      if(transactionProduct!==commasFrontProduct||Math.abs(amount-product.amount)>.001)throw Error('Payment confirmation did not match this offer');if(['failed','declined','pending','processing','canceled','cancelled'].includes(status))throw Error('Payment was not approved.');
+      if(transactionProduct!==commasFrontTransactionProduct||Math.abs(amount-product.amount)>.001)throw Error('Payment confirmation did not match this offer');if(['failed','declined','pending','processing','canceled','cancelled'].includes(status))throw Error('Payment was not approved.');
       const buyer=transaction.fan||transaction.customer||{},fullName=String(buyer.name||'').trim(),parts=fullName.split(/\s+/),customer={...input,first_name:String(input.first_name||parts.shift()||'').trim(),last_name:String(input.last_name||parts.join(' ')).trim(),email:String(buyer.email||input.email||'').trim(),phone:String(buyer.phone||input.phone||'').trim()};
       const ip=clientIp(req),{lead}=await upsertLead({...customer,ip,source:'checkout',email_consent:false,sms_consent:false}),profile=await commasProfile(customer.email),stamp=transaction.transaction_date||now();
       let order=await one('SELECT * FROM orders WHERE transaction_id=$1',[transactionId]);if(!order)order=await one('SELECT * FROM orders WHERE lead_id=$1 AND product_id=$2',[lead.id,product.id]);const alreadyRecorded=order?.status==='paid'&&String(order.transaction_id)===transactionId;
