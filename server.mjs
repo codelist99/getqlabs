@@ -190,7 +190,7 @@ function stream(file,res,cache='no-cache'){if(!existsSync(file)){res.writeHead(4
 function syncOfferPricing(pathname,html){
   html=html.replaceAll('wificode@neoai.freshdesk.com','support@kairostechnologylabs.com');
   if(pathname==='/member.html')html=html.replace('</body>','<script src="/assets/member-activity.js"></script></body>');
-  html=html.replaceAll('/assets/funnel.js"','/assets/funnel.js?v=20261218-oneclick2"');
+  html=html.replaceAll('/assets/funnel.js"','/assets/funnel.js?v=20261218-oneclick3"');
   if(/^\/thankyou(?:-\d+)?(?:\/|\/index\.html)?$/.test(pathname)){
     const bookingUrl='/api/onboarding/schedule';
     html=html

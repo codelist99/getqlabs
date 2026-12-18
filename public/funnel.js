@@ -2,10 +2,6 @@
   const query = new URLSearchParams(location.search);
   const withQuery = path => query.toString() ? `${path}${path.includes('?') ? '&' : '?'}${query}` : path;
   const product = window.QL_PRODUCT || '';
-  const popupBlocker = document.createElement('style');
-  popupBlocker.textContent = '#overlay,[id^="hl_main_popup"]{display:none!important;visibility:hidden!important;pointer-events:none!important}';
-  document.head.appendChild(popupBlocker);
-  const removeLegacyPopups = () => document.querySelectorAll('#overlay').forEach(element => element.remove());
   const isDirectPurchase = value => /\/buy\//i.test(value || '');
   const isDiscount = value => /coupon=|_downsell/i.test(value || '');
   const purchase = async (id, link) => {
@@ -78,6 +74,5 @@
   };
   normalize();
   showTestPrice();
-  removeLegacyPopups();
-  new MutationObserver(() => { normalize(); showTestPrice(); removeLegacyPopups(); }).observe(document.documentElement, { subtree: true, childList: true });
+  new MutationObserver(() => { normalize(); showTestPrice(); }).observe(document.documentElement, { subtree: true, childList: true });
 })();
