@@ -190,7 +190,7 @@ function stream(file,res,cache='no-cache'){if(!existsSync(file)){res.writeHead(4
 function syncOfferPricing(pathname,html){
   html=html.replaceAll('wificode@neoai.freshdesk.com','support@kairostechnologylabs.com');
   if(pathname==='/member.html')html=html.replace('</body>','<script src="/assets/member-activity.js"></script></body>');
-  html=html.replaceAll('/assets/funnel.js"','/assets/funnel.js?v=20261218-nopopups"');
+  html=html.replaceAll('/assets/funnel.js"','/assets/funnel.js?v=20261218-oneclick2"');
   if(/^\/thankyou(?:-\d+)?(?:\/|\/index\.html)?$/.test(pathname)){
     const bookingUrl='/api/onboarding/schedule';
     html=html
@@ -242,7 +242,10 @@ async function api(req,res,url){
       let order=await one('SELECT * FROM orders WHERE transaction_id=$1',[transactionId]);if(!order)order=await one('SELECT * FROM orders WHERE lead_id=$1 AND product_id=$2',[lead.id,product.id]);const alreadyRecorded=order?.status==='paid'&&String(order.transaction_id)===transactionId;
       if(order)await run("UPDATE orders SET status='paid',amount=$1,gateway='commas',transaction_id=$2,response_code='succeeded',response_message='Approved',updated_at=$3 WHERE id=$4",[verifiedAmount,transactionId,stamp,order.id]);else order=(await run("INSERT INTO orders(lead_id,product_id,product_name,amount,status,gateway,transaction_id,response_code,response_message,created_at,updated_at) VALUES($1,$2,$3,$4,'paid','commas',$5,'succeeded','Approved',$6,$6) RETURNING *",[lead.id,product.id,product.name,verifiedAmount,transactionId,stamp]))[0];
       await run(`INSERT INTO gateway_profiles(lead_id,gateway,customer_profile_id,payment_profile_id,created_at,updated_at) VALUES($1,'commas',$2,$3,NOW(),NOW()) ON CONFLICT(lead_id) DO UPDATE SET gateway='commas',customer_profile_id=excluded.customer_profile_id,payment_profile_id=excluded.payment_profile_id,updated_at=NOW()`,[lead.id,profile.customerId,profile.paymentMethodId]);
-      if(!alreadyRecorded){await addEvent(lead.id,'sale',{value:verifiedAmount,currency:'USD',product_id:product.id,transaction_id:transactionId,metadata:{gateway:'commas'}});await scheduleAutomations(lead,'conversion');await sendPurchaseEmail(lead,transactionId)}
+      if(!alreadyRecorded){
+        await addEvent(lead.id,'sale',{value:verifiedAmount,currency:'USD',product_id:product.id,transaction_id:transactionId,metadata:{gateway:'commas'}});
+        void Promise.allSettled([scheduleAutomations(lead,'conversion'),sendPurchaseEmail(lead,transactionId)]).then(results=>results.forEach(result=>{if(result.status==='rejected')console.error('Post-payment follow-up failed',result.reason)}));
+      }
       setSession(req,res,lead.id);return json(res,200,{ok:true,next:product.next,orderId:Number(order.id)});
     }catch(error){return json(res,error.status>=400&&error.status<500?error.status:409,{error:error.message})}
   }
