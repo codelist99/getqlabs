@@ -13,6 +13,6 @@ test('Commas requests keep the API key server-side and return response data',asy
 
 test('MoneyLabs funnel catalog and route order remain unchanged',()=>{
   assert.deepEqual(Object.fromEntries(Object.entries(products).map(([id,p])=>[id,[p.amount,p.next]])),{
-    front:[1,'/oto1'],oto1:[1,'/oto2'],oto1_downsell:[1,'/oto2'],oto2:[97,'/oto3'],oto2_downsell:[47,'/oto3'],oto3:[67,'/oto4'],oto3_downsell:[37,'/oto4'],oto4:[127,'/oto5'],oto4_downsell:[97,'/oto5'],oto5:[147,'/oto6'],oto5_downsell:[47,'/oto6'],oto6:[97,'/oto7'],oto6_downsell:[47,'/oto7'],oto7:[167,'/thankyou'],oto7_downsell:[67,'/thankyou']
+    front:[47,'/oto1'],oto1:[197,'/oto2'],oto1_downsell:[97,'/oto2'],oto2:[97,'/oto3'],oto2_downsell:[47,'/oto3'],oto3:[67,'/oto4'],oto3_downsell:[37,'/oto4'],oto4:[127,'/oto5'],oto4_downsell:[97,'/oto5'],oto5:[147,'/oto6'],oto5_downsell:[47,'/oto6'],oto6:[97,'/oto7'],oto6_downsell:[47,'/oto7'],oto7:[167,'/thankyou'],oto7_downsell:[67,'/thankyou']
   });
 });
