@@ -67,12 +67,6 @@
     if (href.includes('getqlabs.com/')) anchor.href = href.replace(/^https?:\/\/getqlabs\.com/i, '');
     if (href.includes('getrobinhod.com/')) anchor.href = href.replace(/^https?:\/\/getrobinhod\.com/i, '');
   });
-  const showTestPrice = () => {
-    if (product !== 'oto1') return;
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) walker.currentNode.nodeValue = walker.currentNode.nodeValue.replace(/\$(?:197|97)(?:\.00)?/g, '$1.00');
-  };
   normalize();
-  showTestPrice();
-  new MutationObserver(() => { normalize(); showTestPrice(); }).observe(document.documentElement, { subtree: true, childList: true });
+  new MutationObserver(normalize).observe(document.documentElement, { subtree: true, childList: true });
 })();
