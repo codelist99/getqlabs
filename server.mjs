@@ -15,6 +15,25 @@ import { commasRequest, commasProfile, commasCharge, commasRefund } from './lib/
 const root=dirname(fileURLToPath(import.meta.url)),port=Number(process.env.PORT||4173),now=()=>new Date().toISOString();
 const salesPaused=()=>String(process.env.SALES_PAUSED||'').toLowerCase()==='true';
 const paymentGateway=()=>String(process.env.PAYMENT_GATEWAY||'authorize_net').toLowerCase(),commasCreator=process.env.COMMAS_CREATOR_ID||'kairos-technology-labs',commasFrontProduct=String(process.env.COMMAS_FRONT_PRODUCT_ID||'P3Mkl'),commasFrontTransactionProduct=String(process.env.COMMAS_FRONT_TRANSACTION_PRODUCT_ID||'3000070');
+let commasSaleSyncAt=0,commasSaleSyncPromise;
+async function syncCommasFrontSales(){
+  if(paymentGateway()!=='commas'||!process.env.COMMAS_API_KEY)return{imported:0};
+  if(Date.now()-commasSaleSyncAt<30000)return{imported:0};
+  if(commasSaleSyncPromise)return commasSaleSyncPromise;
+  commasSaleSyncPromise=(async()=>{
+    const result=await commasRequest('/checkout-sessions/transactions?per_page=100'),transactions=result.transactions||result.data?.transactions||[],accepted=new Set([commasFrontProduct,commasFrontTransactionProduct,'P3Mkl','3000070']),product=getProduct('front');let imported=0;
+    for(const transaction of transactions){
+      const transactionId=String(transaction.id||transaction.public_transaction_id||'').trim(),transactionProduct=String(transaction.product?.id||'').trim(),amount=Number(transaction.amount);
+      if(!transactionId||!accepted.has(transactionProduct)||Math.abs(amount-product.amount)>.001||await one('SELECT id FROM orders WHERE transaction_id=$1',[transactionId]))continue;
+      const buyer=transaction.fan||transaction.buyer||{},email=String(buyer.email||'').trim().toLowerCase();if(!email)continue;
+      const names=String(buyer.name||'').trim().split(/\s+/),firstName=names.shift()||'',lastName=names.join(' '),stamp=transaction.transaction_date||now(),{lead}=await upsertLead({email,first_name:firstName,last_name:lastName,phone:String(buyer.phone||''),source:'commas_sync',landing_page:'/checkout',email_consent:false,sms_consent:false});
+      await run(`INSERT INTO orders(lead_id,product_id,product_name,amount,status,gateway,transaction_id,response_code,response_message,created_at,updated_at) VALUES($1,'front',$2,$3,'paid','commas',$4,'succeeded','Approved',$5,$5) ON CONFLICT(lead_id,product_id) DO UPDATE SET product_name=excluded.product_name,amount=excluded.amount,status='paid',gateway='commas',transaction_id=excluded.transaction_id,response_code='succeeded',response_message='Approved',updated_at=excluded.updated_at`,[lead.id,product.name,product.amount,transactionId,stamp]);
+      await addEvent(lead.id,'sale',{value:product.amount,currency:'USD',product_id:'front',transaction_id:transactionId,metadata:{gateway:'commas',synchronized:true}});imported++;
+    }
+    commasSaleSyncAt=Date.now();return{imported};
+  })().catch(error=>{console.error('Commas sale synchronization failed',error.message);return{imported:0,error:error.message}}).finally(()=>{commasSaleSyncPromise=null});
+  return commasSaleSyncPromise;
+}
 let refundSyncAt=0,refundSyncPromise,refundSyncStatus={ok:null,message:'Not checked'};
 let nmiRefundSyncAt=0,nmiRefundSyncPromise,nmiRefundSyncStatus={ok:null,message:'Not checked'};
 let chargebackSyncAt=0,chargebackSyncPromise,chargebackSyncStatus={ok:null,message:'Not checked'};
@@ -238,12 +257,17 @@ async function api(req,res,url){
       const currentProduct=transactionProducts.some(id=>[commasFrontProduct,commasFrontTransactionProduct].includes(id)),legacyProduct=transactionProducts.some(id=>['P3Mkl','3000070'].includes(id)),verifiedAmount=currentProduct&&Math.abs(amount-product.amount)<.001?product.amount:legacyProduct&&Math.abs(amount-47)<.001?47:null;
       if(verifiedAmount==null)throw Object.assign(Error('Payment confirmation did not match this offer'),{status:422});if(['failed','declined','pending','processing','canceled','cancelled'].includes(status))throw Object.assign(Error('Payment was not approved.'),{status:402});
       const buyer=transaction.fan||transaction.customer||{},fullName=String(buyer.name||'').trim(),parts=fullName.split(/\s+/),customer={...input,first_name:String(input.first_name||parts.shift()||'').trim(),last_name:String(input.last_name||parts.join(' ')).trim(),email:String(buyer.email||input.email||'').trim(),phone:String(buyer.phone||input.phone||'').trim()};
-      const ip=clientIp(req),{lead}=await upsertLead({...customer,ip,source:'checkout',email_consent:false,sms_consent:false}),profile=await commasProfile(customer.email),stamp=transaction.transaction_date||now();
+      const ip=clientIp(req),{lead}=await upsertLead({...customer,ip,source:'checkout',email_consent:false,sms_consent:false}),stamp=transaction.transaction_date||now();
       let order=await one('SELECT * FROM orders WHERE transaction_id=$1',[transactionId]);if(!order)order=await one('SELECT * FROM orders WHERE lead_id=$1 AND product_id=$2',[lead.id,product.id]);const alreadyRecorded=order?.status==='paid'&&String(order.transaction_id)===transactionId;
       if(order)await run("UPDATE orders SET status='paid',amount=$1,gateway='commas',transaction_id=$2,response_code='succeeded',response_message='Approved',updated_at=$3 WHERE id=$4",[verifiedAmount,transactionId,stamp,order.id]);else order=(await run("INSERT INTO orders(lead_id,product_id,product_name,amount,status,gateway,transaction_id,response_code,response_message,created_at,updated_at) VALUES($1,$2,$3,$4,'paid','commas',$5,'succeeded','Approved',$6,$6) RETURNING *",[lead.id,product.id,product.name,verifiedAmount,transactionId,stamp]))[0];
+      if(!alreadyRecorded)await addEvent(lead.id,'sale',{value:verifiedAmount,currency:'USD',product_id:product.id,transaction_id:transactionId,metadata:{gateway:'commas'}});
+      let profile;try{profile=await commasProfile(customer.email)}catch(error){
+        console.error('Approved Commas sale has no reusable payment method',transactionId,error.message);
+        if(!alreadyRecorded)void Promise.allSettled([scheduleAutomations(lead,'conversion'),sendPurchaseEmail(lead,transactionId)]);
+        setSession(req,res,lead.id);return json(res,200,{ok:true,next:'/thankyou',orderId:Number(order.id),oneClick:false});
+      }
       await run(`INSERT INTO gateway_profiles(lead_id,gateway,customer_profile_id,payment_profile_id,created_at,updated_at) VALUES($1,'commas',$2,$3,NOW(),NOW()) ON CONFLICT(lead_id) DO UPDATE SET gateway='commas',customer_profile_id=excluded.customer_profile_id,payment_profile_id=excluded.payment_profile_id,updated_at=NOW()`,[lead.id,profile.customerId,profile.paymentMethodId]);
       if(!alreadyRecorded){
-        await addEvent(lead.id,'sale',{value:verifiedAmount,currency:'USD',product_id:product.id,transaction_id:transactionId,metadata:{gateway:'commas'}});
         void Promise.allSettled([scheduleAutomations(lead,'conversion'),sendPurchaseEmail(lead,transactionId)]).then(results=>results.forEach(result=>{if(result.status==='rejected')console.error('Post-payment follow-up failed',result.reason)}));
       }
       setSession(req,res,lead.id);return json(res,200,{ok:true,next:product.next,orderId:Number(order.id)});
@@ -332,7 +356,7 @@ async function api(req,res,url){
     if(req.method==='GET'&&url.pathname==='/api/admin/email-sender'){if(!process.env.EMAIL_RELAY_URL||!process.env.EMAIL_RELAY_SECRET)return json(res,409,{error:'Email relay is not configured'});const response=await fetch(process.env.EMAIL_RELAY_URL,{headers:{authorization:`Bearer ${process.env.EMAIL_RELAY_SECRET}`}}),data=await response.json();return json(res,response.ok?200:response.status,data)}
     if(req.method==='POST'&&url.pathname==='/api/admin/email-send'){const input=await body(req),audience=String(input.audience||'individual'),subject=String(input.subject||'').trim().slice(0,200),message=String(input.message||'').trim().slice(0,20000);if(!process.env.RESEND_API_KEY||!process.env.EMAIL_FROM)return json(res,409,{error:'Email provider is not configured'});if(!subject||!message)return json(res,400,{error:'Subject and message are required'});let extra='',params=[subject,message];if(audience==='individual'){const email=String(input.email||'').trim().toLowerCase();if(!email)return json(res,400,{error:'Recipient email is required'});extra='AND LOWER(email)=$3';params.push(email)}else if(audience==='leads')extra="AND NOT EXISTS(SELECT 1 FROM orders o WHERE o.lead_id=leads.id AND o.status='paid')";else if(audience==='buyers')extra="AND EXISTS(SELECT 1 FROM orders o WHERE o.lead_id=leads.id AND o.status='paid')";else if(audience!=='all')return json(res,400,{error:'Invalid audience'});const rows=await run(`INSERT INTO messages(lead_id,channel,recipient,subject,body,status,scheduled_at,created_at) SELECT id,'email',email,$1,$2,'scheduled',NOW(),NOW() FROM leads WHERE email IS NOT NULL AND email<>'' AND email_consent=TRUE AND unsubscribed=FALSE ${extra} RETURNING id`,params);if(!rows.length)return json(res,409,{error:'No consented, subscribed recipients match this selection'});await processDueMessages();return json(res,201,{ok:true,queued:rows.length})}
     if(req.method==='POST'&&url.pathname==='/api/admin/leads/unlock'){const input=await body(req);if(!secureEqual(String(input.pin||''),'0720'))return json(res,401,{error:'Incorrect lead access PIN'});setLeadAccessSession(req,res);return json(res,200,{ok:true})}
-    if(req.method==='GET'&&url.pathname==='/api/admin/report'){void Promise.all([syncAuthorizeRefunds(),syncNmiRefunds(),syncZenChargebacks()]);return json(res,200,await campaignReport(url))}
+    if(req.method==='GET'&&url.pathname==='/api/admin/report'){await syncCommasFrontSales();void Promise.all([syncAuthorizeRefunds(),syncNmiRefunds(),syncZenChargebacks()]);return json(res,200,await campaignReport(url))}
     if(req.method==='GET'&&url.pathname==='/api/admin/system-audit'){
       const identity=await one(`SELECT current_database() database,current_user db_user`),orderProducts=await many(`SELECT product_id,product_name,MIN(amount) min_amount,MAX(amount) max_amount,COUNT(*)::int records FROM orders GROUP BY 1,2 ORDER BY 1,2`),databaseFingerprint=createHash('sha256').update(process.env.DATABASE_URL||'missing').digest('hex').slice(0,16);
       return json(res,200,{offer:'getqlabs',gateway:paymentGateway(),legacyGateways:['authorize_net','nmi'],database:{...identity,fingerprint:databaseFingerprint},catalog:products,orderProducts});
